@@ -35,6 +35,11 @@ namespace LuaConfig{
     static std::string g_currentFile;
     static std::unordered_map<std::string, std::unordered_set<AppId_t>> g_fileDepots;
     static std::unordered_map<std::string, std::unordered_map<uint64_t, ManifestOverride>> g_fileManifestOverrides;
+
+// "latest" mode: record setManifestid() but let Steam pick the gid. Either
+// every app (g_manifestLatestAll) or a single app id.
+static bool g_manifestLatestAll = false;
+static std::unordered_set<AppId_t> g_manifestLatestApps;
     static std::unordered_map<std::string, uint64_t> g_fileParseSequence;
     static uint64_t g_nextFileParseSequence = 0;
     // Reference count: how many files provide each depot.
@@ -325,6 +330,43 @@ namespace LuaConfig{
         return 0;
     }
 
+    static int lua_setManifestmode(lua_State* L) {
+        // setManifestmode("latest"|"pin")          -- applies to every app
+        // setManifestmode(appId, "latest"|"pin")   -- applies to one app
+        // "latest" keeps setManifestid() in the file but lets Steam resolve the
+        // gid it currently wants, so a pinned lua stops dragging installs back.
+        int argc = lua_gettop(L);
+        if (argc < 1)
+            return luaL_error(L, "setManifestmode: need mode or appId, mode");
+
+        int modeIdx = 1;
+        AppId_t appId = 0;
+        if (lua_isinteger(L, 1)) {
+            lua_Integer val = lua_tointeger(L, 1);
+            if (val < 0 || val > UINT32_MAX)
+                return luaL_error(L, "setManifestmode: appId out of range");
+            appId = static_cast<AppId_t>(val);
+            modeIdx = 2;
+        }
+        if (!lua_isstring(L, modeIdx))
+            return luaL_error(L, "setManifestmode: mode must be \"pin\" or \"latest\"");
+
+        std::string mode = lua_tostring(L, modeIdx);
+        for (char& c : mode)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+        bool latest;
+        if (mode == "latest" || mode == "auto" || mode == "new")
+            latest = true;
+        else if (mode == "pin" || mode == "pinned" || mode == "lua")
+            latest = false;
+        else
+            return luaL_error(L, "setManifestmode: unknown mode (use \"pin\" or \"latest\")");
+
+        SetManifestMode(appId, latest);
+        return 0;
+    }
+
     // ── Lua: setAppTicket / setETicket ──────────────────────────
     static int lua_setAppticket(lua_State* L) {
         int argc = lua_gettop(L);
@@ -469,6 +511,7 @@ namespace LuaConfig{
         // we don't need it?
         // register_func(g_lua_state, "pinapp", lua_pinApp);
         register_func(g_lua_state, "setmanifestid", lua_setManifestid);
+    register_func(g_lua_state, "setmanifestmode", lua_setManifestmode);
         register_func(g_lua_state, "http_get", lua_http_get);
         register_func(g_lua_state, "http_post", lua_http_post);
         register_func(g_lua_state, "setappticket", lua_setAppticket);
@@ -562,6 +605,25 @@ namespace LuaConfig{
 
     const std::unordered_map<uint64_t, ManifestOverride>& GetManifestOverrides() {
       return ManifestOverrides;
+    }
+
+    void SetManifestMode(AppId_t appId, bool latest) {
+        if (appId == 0) {
+            g_manifestLatestAll = latest;
+            LOG_MANIFEST_INFO("manifest mode: all apps -> {}", latest ? "latest" : "pin");
+            return;
+        }
+        if (latest) {
+            g_manifestLatestApps.insert(appId);
+        } else {
+            g_manifestLatestApps.erase(appId);
+        }
+        LOG_MANIFEST_INFO("manifest mode: app {} -> {}", appId, latest ? "latest" : "pin");
+    }
+
+    bool ShouldApplyManifestOverride(AppId_t appId) {
+        if (g_manifestLatestAll) return false;
+        return g_manifestLatestApps.find(appId) == g_manifestLatestApps.end();
     }
 
     bool HasManifestCodeFunc() {

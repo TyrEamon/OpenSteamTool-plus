@@ -122,6 +122,14 @@ namespace {
         const auto& overrides = LuaConfig::GetManifestOverrides();
         if (overrides.empty()) return result;
 
+        // setManifestmode(appId, "latest") keeps the lua's setManifestid() but
+        // ignores it here, so the install tracks the build Steam currently
+        // wants instead of the snapshot frozen into the lua file.
+        if (!LuaConfig::ShouldApplyManifestOverride(AppId)) {
+            LOG_MANIFEST_INFO("BuildDepotDependency: keeping Steam's gid for app {} (manifest mode=latest)", AppId);
+            return result;
+        }
+
         if (pDepotInfo && pDepotInfo->m_Size) {
             for (uint32 i = 0; i < pDepotInfo->m_Size; ++i) {
                 DepotEntry& e = pDepotInfo->m_Memory.m_pMemory[i];

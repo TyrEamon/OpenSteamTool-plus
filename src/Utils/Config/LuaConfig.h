@@ -29,6 +29,12 @@ namespace LuaConfig{
     };
     const std::unordered_map<uint64_t, ManifestOverride>& GetManifestOverrides();
 
+    // Manifest version policy. "pin" (default) honours setManifestid();
+    // "latest" ignores the pin so Steam resolves the build it currently wants.
+    // appId == 0 sets the global default for every app.
+    void SetManifestMode(AppId_t appId, bool latest);
+    bool ShouldApplyManifestOverride(AppId_t appId);
+
     void ParseFile(const std::string& filePath);
     void UnloadFile(const std::string& filePath);
     // Returns and clears the list of depot IDs removed/added since last call.
