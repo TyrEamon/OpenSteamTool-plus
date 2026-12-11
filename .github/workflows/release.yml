@@ -1,8 +1,13 @@
 name: Release
 
-# Tag-driven release build: pushing v1.5.6 builds the three DLLs and attaches a
+# Tag-driven release build: pushing v* builds the three DLLs and attaches a
 # ready-to-extract zip to the GitHub release. workflow_dispatch is here so the
 # same artifact can be produced from any branch without cutting a tag.
+#
+# Two configurations ship on purpose:
+#   Release  - no logging, smaller binaries, what normal use should install
+#   Debug    - OPENSTEAMTOOL_LOGGING_ENABLED, writes opensteamtool\*.log next
+#              to steam.exe, needed to diagnose a stuck license index
 on:
   push:
     tags:
@@ -23,8 +28,12 @@ concurrency:
 
 jobs:
   build:
-    name: Build Release
+    name: Build ${{ matrix.config }}
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config: [Release, Debug]
 
     steps:
       - uses: actions/checkout@v4
@@ -32,10 +41,10 @@ jobs:
       - uses: ilammy/msvc-dev-cmd@v1
 
       - name: Configure
-        run: cmake -S src -B build -G "Ninja Multi-Config" -DCMAKE_CONFIGURATION_TYPES=Release
+        run: cmake -S src -B build -G "Ninja Multi-Config"
 
-      - name: Build Release
-        run: cmake --build build --config Release
+      - name: Build ${{ matrix.config }}
+        run: cmake --build build --config ${{ matrix.config }}
 
       # Fail loudly here instead of shipping a zip with a missing DLL.
       - name: Verify artifacts
@@ -44,7 +53,7 @@ jobs:
           $required = 'OpenSteamTool.dll', 'dwmapi.dll', 'winmm.dll'
           $missing = @()
           foreach ($name in $required) {
-            $path = Join-Path 'build/Release' $name
+            $path = Join-Path 'build/${{ matrix.config }}' $name
             if (-not (Test-Path $path)) { $missing += $name; continue }
             $size = (Get-Item $path).Length
             Write-Host ("{0}  {1:N0} bytes" -f $name, $size)
@@ -52,45 +61,63 @@ jobs:
           }
           if ($missing.Count -gt 0) { throw "Missing binaries: $($missing -join ', ')" }
 
-      - name: Determine version
-        id: ver
-        shell: pwsh
-        run: |
-          $v = '${{ github.event.inputs.version }}'
-          if ([string]::IsNullOrWhiteSpace($v)) {
-            if ('${{ github.ref_type }}' -eq 'tag') { $v = '${{ github.ref_name }}' }
-            else { $v = 'dev-' + '${{ github.run_number }}' }
-          }
-          "version=$v" >> $env:GITHUB_OUTPUT
-
-      # Steam side-by-side layout: the three DLLs go into the Steam install
-      # root next to steam.exe, the example config is a starting point only.
       - name: Stage package
         shell: pwsh
         run: |
-          $stage = 'dist/OpenSteamTool_${{ steps.ver.outputs.version }}'
+          $stage = 'dist/stage-${{ matrix.config }}'
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item 'build/Release/OpenSteamTool.dll' $stage
-          Copy-Item 'build/Release/dwmapi.dll' $stage
-          Copy-Item 'build/Release/winmm.dll' $stage
+          Copy-Item 'build/${{ matrix.config }}/OpenSteamTool.dll' $stage
+          Copy-Item 'build/${{ matrix.config }}/dwmapi.dll' $stage
+          Copy-Item 'build/${{ matrix.config }}/winmm.dll' $stage
           Copy-Item 'opensteamtool.example.toml' $stage
           Copy-Item 'README_ZH.md' $stage -ErrorAction SilentlyContinue
-          Get-ChildItem $stage | ForEach-Object {
+          if ('${{ matrix.config }}' -eq 'Debug') {
+            @(
+              'This build has OPENSTEAMTOOL_LOGGING_ENABLED compiled in.',
+              'Logs land in <steam>\opensteamtool\*.log (main.log, package.log, pics.log ...).',
+              'Do not ship it as the normal install: logging costs CPU and disk.'
+            ) | Set-Content (Join-Path $stage 'DEBUG_BUILD_README.txt') -Encoding utf8
+          }
+          Get-ChildItem $stage | Where-Object { -not $_.PSIsContainer } | ForEach-Object {
             "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.Name
           } | Set-Content (Join-Path $stage 'SHA256SUMS.txt') -Encoding utf8
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/OpenSteamTool_${{ steps.ver.outputs.version }}.zip"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenSteamTool-${{ steps.ver.outputs.version }}
-          path: dist/*.zip
+          name: OpenSteamTool-${{ matrix.config }}
+          path: dist/stage-${{ matrix.config }}/*
           retention-days: 30
 
-      - name: Publish release
-        if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v2
+  publish:
+    name: Publish release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/*.zip
+          path: artifacts
+
+      - name: Determine version
+        id: ver
+        run: echo "version=${GITHUB_REF_NAME}" >> $GITHUB_OUTPUT
+
+      - name: Pack zips
+        run: |
+          set -e
+          for cfg in Release Debug; do
+            name="OpenSteamTool_${{ steps.ver.outputs.version }}"
+            [ "$cfg" = "Debug" ] && name="${name}-debug"
+            mkdir -p "out/$name"
+            cp -r "artifacts/OpenSteamTool-$cfg/." "out/$name/"
+            (cd out && zip -r "$name.zip" "$name")
+          done
+          ls -l out/*.zip
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*.zip
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
