@@ -98,7 +98,7 @@ namespace
             }
             for (AppId_t appId : inserting)
             {
-                if (!LuaConfig::IsOwned(appId))
+                if (!LuaConfig::HasDepot(appId, false))
                 {
                     LOG_STEAMUI_DEBUG("RunFrame: appId {} no longer configured, skipping insert", appId);
                     continue;
@@ -106,7 +106,7 @@ namespace
                 CSteamApp *pApp = oGetAppByID(g_pController, appId, true);
                 if (!pApp)
                 {
-                    LOG_STEAMUI_DEBUG("RunFrame: appId {} could not be created in the controller", appId);
+                    LOG_STEAMUI_WARN("RunFrame: appId {} could not be created in the controller", appId);
                     continue;
                 }
                 const EAppOwnershipFlags oldFlags = pApp->OwnershipFlags;
