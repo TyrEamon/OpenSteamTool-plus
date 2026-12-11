@@ -23,3 +23,6 @@ build/
 !.deps/**/*.dll
 
 src/out
+
+# local build drops / backups (never published)
+dist/
