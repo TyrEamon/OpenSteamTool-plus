@@ -756,6 +756,9 @@ namespace Hooks_Package {
                          appsAdded ? appAdditions.size() : 0, depotsAdded ? depotAdditions.size() : 0,
                          removedCount);
 
+        for (AppId_t id : appAdditions)
+            Hooks_SteamUI::QueueAddition(id);
+
         size_t queuedRemovalCount = 0;
         for (AppId_t id : removals)
         {

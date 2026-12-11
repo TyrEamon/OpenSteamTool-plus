@@ -34,6 +34,10 @@ namespace
     std::mutex g_removalMutex;
     std::vector<AppId_t> g_pendingRemovals;
     std::unordered_set<AppId_t> g_removedAppIds;
+    // Apps to insert into the library: same queue discipline as removals, but
+    // the app object has to be created and given ownership before the delta
+    // flush will pick it up.
+    std::vector<AppId_t> g_pendingAdditions;
 
     // A full rebuild never lists removed_appid for apps still in the map
     // so re-assert our set after the snapshot is built.
@@ -84,6 +88,38 @@ namespace
                 
                 oMarkAppChange(g_pAppChangeSource, appId, EAppChangeFlags::AppInfoOrConfig);
             }
+
+            // Mirror of the removal path: build the CSteamApp entry, hand it
+            // ownership, then let MarkAppChange push a delta to the UI.
+            std::vector<AppId_t> inserting;
+            {
+                std::lock_guard<std::mutex> lock(g_removalMutex);
+                inserting.swap(g_pendingAdditions);
+            }
+            for (AppId_t appId : inserting)
+            {
+                if (!LuaConfig::IsOwned(appId))
+                {
+                    LOG_STEAMUI_DEBUG("RunFrame: appId {} no longer configured, skipping insert", appId);
+                    continue;
+                }
+                CSteamApp *pApp = oGetAppByID(g_pController, appId, true);
+                if (!pApp)
+                {
+                    LOG_STEAMUI_DEBUG("RunFrame: appId {} could not be created in the controller", appId);
+                    continue;
+                }
+                const EAppOwnershipFlags oldFlags = pApp->OwnershipFlags;
+                pApp->OwnershipFlags = static_cast<EAppOwnershipFlags>(
+                    oldFlags | k_EAppOwnershipFlags_OwnsLicense);
+                if (pApp->AppStateFlags == k_EAppStateInvalid)
+                    pApp->AppStateFlags = k_EAppStateUninstalled;
+                oMarkAppChange(g_pAppChangeSource, appId, EAppChangeFlags::AppInfoOrConfig);
+                LOG_STEAMUI_INFO("RunFrame: appId {} inserted into library (ownership 0x{:X} -> 0x{:X}, state 0x{:X})",
+                                 appId, static_cast<uint32>(oldFlags),
+                                 static_cast<uint32>(pApp->OwnershipFlags),
+                                 static_cast<uint32>(pApp->AppStateFlags));
+            }
         }
         return oCSteamUIAppControllerRunFrame(pController);
     }
@@ -125,5 +161,12 @@ namespace Hooks_SteamUI
         std::lock_guard<std::mutex> lock(g_removalMutex);
         std::erase(g_pendingRemovals, appId);
         g_removedAppIds.erase(appId);
+    }
+
+    void QueueAddition(AppId_t appId)
+    {
+        std::lock_guard<std::mutex> lock(g_removalMutex);
+        std::erase(g_pendingAdditions, appId);
+        g_pendingAdditions.push_back(appId);
     }
 }

@@ -12,4 +12,6 @@ namespace Hooks_SteamUI {
     void QueueRemoval(AppId_t appId);
     // Cancels a queued removal when the app is added again before the UI drains it.
     void CancelRemoval(AppId_t appId);
+    // Queues an appId for insertion into the library UI (hot-add path).
+    void QueueAddition(AppId_t appId);
 }
