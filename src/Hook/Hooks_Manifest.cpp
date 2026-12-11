@@ -112,6 +112,13 @@ namespace {
 
         if (!result) return result;
 
+        // Ownership sweeps can finish before the injected package index is
+        // rebuilt, which leaves the pending flag set once Steam stops calling
+        // CheckAppOwnership and keeps the injected package invisible. Depot
+        // config building still runs on Steam's client thread, so drain the
+        // deferred retry from here.
+        Hooks_Package::Tick();
+
         const auto& overrides = LuaConfig::GetManifestOverrides();
         if (overrides.empty()) return result;
 

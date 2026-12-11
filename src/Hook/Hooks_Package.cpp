@@ -37,6 +37,7 @@ namespace {
     std::unordered_map<AppId_t, std::chrono::steady_clock::time_point> g_lastRebuildRequest;
     std::unordered_set<AppId_t> g_pendingRebuilds;
     std::chrono::steady_clock::time_point g_lastLicenseProcessAttempt{};
+      std::mutex g_attemptMutex;
     std::atomic<uint32_t> g_depotGateConfiguredLogCount{0};
     std::atomic<uint32_t> g_depotGatePassThroughLogCount{0};
     std::atomic<uint32_t> g_ownershipDiagnosticCount{0};
@@ -210,10 +211,16 @@ namespace {
             return true;
 
         const auto now = std::chrono::steady_clock::now();
-        if (g_lastLicenseProcessAttempt.time_since_epoch().count() != 0 &&
-            now - g_lastLicenseProcessAttempt < std::chrono::seconds(1))
-            return false;
-        g_lastLicenseProcessAttempt = now;
+        {
+            // Short window so a deferred index swap is retried while Steam is
+            // still inside its startup ownership sweep. A full second let the
+            // sweep finish first and the retry never happened.
+            std::lock_guard lock(g_attemptMutex);
+            if (g_lastLicenseProcessAttempt.time_since_epoch().count() != 0 &&
+                now - g_lastLicenseProcessAttempt < std::chrono::milliseconds(200))
+                return false;
+            g_lastLicenseProcessAttempt = now;
+        }
 
         const int64 markResult = oMarkLicenseAsChanged(g_pCUser, kInjectedPackageId, true);
         g_processingLicenseUpdate = true;
@@ -640,6 +647,17 @@ namespace Hooks_Package {
                                         reinterpret_cast<void*>(hkDepotLicenseGate)))
             oDepotLicenseGate = nullptr;
         UNHOOK_END();
+    }
+
+    void Tick()
+    {
+        // Drain a deferred index rebuild from any hook Steam still invokes on
+        // its client thread. Cheap no-op when nothing is pending, and the 200 ms
+        // throttle in MarkLicenseAsChangedAndProcessUpdates keeps it from
+        // hammering Steam's license swap.
+        if (!g_licenseRefreshPending)
+            return;
+        TryProcessPendingLicenseRefresh();
     }
 
     void RequestLicenseRebuild(AppId_t appId)
