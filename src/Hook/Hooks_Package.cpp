@@ -43,15 +43,8 @@ namespace {
     std::atomic<uint32_t> g_ownershipDiagnosticCount{0};
     thread_local bool g_processingLicenseUpdate = false;
 
-    // Steam only persists appinfo for apps it believes come from a package it
-    // owns. Package 0 never exists on Valve's side, so the injected index made
-    // the app "owned" in memory while the appinfo never reached appinfo.vdf.
-    // Using the app's real store package lets Steam fetch that package itself
-    // and walk the normal ownership -> appinfo -> library path.
-    // Experiment: 66613 is the store package for app 367520 (Hollow Knight).
-    constexpr PackageId_t kInjectedPackageId = 66613;
-    // Empty token asks for the public package instead of a token-locked one.
-    constexpr uint64_t kInjectedPkgAccessToken = 0;
+    constexpr PackageId_t kInjectedPackageId = 0;
+    constexpr uint64_t kInjectedPkgAccessToken = 10660652434190618804ull;
 
     template <typename T>
     std::string FormatIdVector(const CUtlVector<T>& vec, size_t maxItems = 48)
