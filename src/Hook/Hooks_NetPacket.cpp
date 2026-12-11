@@ -55,6 +55,10 @@ namespace
     // A separate, small PICS request for configured IDs. Keeping this thread-
     // local avoids coupling it to the shared body-replacement scratch buffer.
     thread_local std::vector<uint8> g_ConfiguredPicsBody;
+    // Header for the separate PICS request. It must carry its own jobid_source;
+    // reusing the original frame's header makes Steam discard the reply as a
+    // duplicate of the batch response it already consumed.
+    thread_local std::vector<uint8> g_ConfiguredPicsHeader;
     uint8 g_SendPacketPool[kPacketPoolSize][kMaxPacketSize];
     int g_SendPacketPoolIdx = 0;
 
@@ -289,9 +293,17 @@ namespace
 namespace Hooks_NetPacket_AccessToken
 {
 
-    void HandleSend(const uint8 *pBody, uint32 cbBody, std::vector<uint8>& configuredRequestBody)
+    // Distinct high segment so the extra lookups can never collide with the
+    // ownership-ticket fetch (0x7E52...) or with jobids Steam hands out.
+    std::atomic<uint64_t> g_NextPicsJobId{0x7E53'0000'0000'0000ull};
+
+    void HandleSend(const uint8 *pBody, uint32 cbBody,
+                    const uint8 *pHdr, uint32 cbHdr,
+                    std::vector<uint8>& configuredRequestBody,
+                    std::vector<uint8>& configuredHeader)
     {
         configuredRequestBody.clear();
+        configuredHeader.clear();
         CMsgClientPICSProductInfoRequest req;
         if (!req.ParseFromArray(pBody, cbBody))
         {
@@ -363,6 +375,38 @@ namespace Hooks_NetPacket_AccessToken
                       FormatAppIdList(requestedIds), bodySize,
                       req.has_sequence_number() ? req.sequence_number() : 0,
                       req.apps_size(), req.has_meta_data_only() ? req.meta_data_only() : false);
+
+        // The extra request needs a fresh jobid_source. Without it the reply is
+        // indistinguishable from the batch response Steam already matched, and
+        // the client drops it, leaving configured appinfo permanently empty.
+        CMsgProtoBufHeader hdr;
+        if (!pHdr || cbHdr == 0 ||
+            !hdr.ParseFromArray(pHdr, static_cast<int>(cbHdr)))
+        {
+            LOG_PICS_WARN("Targeted PICS request: header unavailable, cannot correlate a reply - skipped");
+            return;
+        }
+
+        const uint64_t jobId = ++g_NextPicsJobId;
+        hdr.clear_target_job_name();
+        hdr.clear_jobid_target();
+        hdr.set_jobid_source(jobId);
+
+        const size_t hdrSize = hdr.ByteSizeLong();
+        if (hdrSize > kMaxBodySize)
+        {
+            LOG_PICS_WARN("Targeted PICS request: header too large ({} bytes)", hdrSize);
+            return;
+        }
+        configuredHeader.resize(hdrSize);
+        if (!hdr.SerializeToArray(configuredHeader.data(), static_cast<int>(hdrSize)))
+        {
+            configuredHeader.clear();
+            LOG_PICS_WARN("Failed to encode targeted PICS request header");
+            return;
+        }
+        LOG_PICS_INFO("Targeted PICS request header: jobid={} ({} bytes)",
+                      jobId, hdrSize);
     }
 
     void HandleRecv(const uint8 *pBody, uint32 cbBody)
@@ -1672,6 +1716,7 @@ namespace
         g_NeedReplaceSend = false;
         g_SuppressSend = false;
         g_ConfiguredPicsBody.clear();
+        g_ConfiguredPicsHeader.clear();
 
         LOG_NETPACKET_DEBUG("Send eMsg {}({}) (cbBody={}, cbHdr={})",
                             MsgName(eMsg), static_cast<uint32>(eMsg), cbBody, cbHdr);
@@ -1690,7 +1735,9 @@ namespace
         }
 
         case k_EMsgClientPICSProductInfoRequest: // 8903
-            Hooks_NetPacket_AccessToken::HandleSend(pBody, cbBody, g_ConfiguredPicsBody);
+            Hooks_NetPacket_AccessToken::HandleSend(pBody, cbBody, pHdr, cbHdr,
+                                                    g_ConfiguredPicsBody,
+                                                    g_ConfiguredPicsHeader);
             return;
 
         case k_EMsgClientGamesPlayed:             // 742
@@ -1823,6 +1870,7 @@ namespace
         uint32 cbHdr, cbBody;
         bool result;
         g_ConfiguredPicsBody.clear();
+        g_ConfiguredPicsHeader.clear();
         if (UnpackRaw(pubData, cubData, eMsg, pHdr, cbHdr, pBody, cbBody))
         {
             Hooks_NetPacket_TicketFetch::CaptureContext(
@@ -1872,11 +1920,12 @@ namespace
             // was accepted. Calling the trampoline avoids re-entering this
             // hook; ReplaceSendPacket preserves the original protobuf header.
             if (result && eMsg == k_EMsgClientPICSProductInfoRequest &&
-                !g_ConfiguredPicsBody.empty())
+                !g_ConfiguredPicsBody.empty() && !g_ConfiguredPicsHeader.empty())
             {
                 uint32 configuredSize = 0;
                 uint8 *configuredPacket = ReplaceSendPacket(
-                    pubData, cbHdr, pHdr,
+                    pubData, static_cast<uint32>(g_ConfiguredPicsHeader.size()),
+                    g_ConfiguredPicsHeader.data(),
                     g_ConfiguredPicsBody.data(),
                     static_cast<uint32>(g_ConfiguredPicsBody.size()),
                     &configuredSize);
