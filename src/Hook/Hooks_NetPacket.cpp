@@ -14,6 +14,7 @@
 #include <atomic>
 #include <cstring>
 #include <deque>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <unordered_map>
@@ -471,6 +472,18 @@ namespace Hooks_NetPacket_AccessToken
                           appId, app.has_missing_token() ? app.missing_token() : false,
                           app.has_unknown_app() ? app.unknown_app() : false,
                           app.has_buffer(), bufferSize, app.has_access_token() && app.access_token() != 0);
+            // Diagnostic: drop the raw appinfo KV blob so it can be diffed against
+            // appcache\appinfo.vdf offline. Steam's working directory is the install
+            // root, so the file lands next to steam.exe.
+            if (app.has_buffer() && bufferSize > 0)
+            {
+                std::ofstream dump(std::to_string(appId) + "_appinfo.bin", std::ios::binary | std::ios::trunc);
+                if (dump)
+                {
+                    dump.write(app.buffer().data(), static_cast<std::streamsize>(bufferSize));
+                    LOG_PICS_INFO("PICS appinfo dump for {}: {} bytes -> {}_appinfo.bin", appId, bufferSize, appId);
+                }
+            }
             if (!app.has_buffer() || bufferSize == 0 ||
                 (app.has_missing_token() && app.missing_token()) ||
                 (app.has_unknown_app() && app.unknown_app()))
