@@ -371,10 +371,11 @@ namespace Hooks_NetPacket_AccessToken
             return;
         }
 
-        LOG_PICS_INFO("Queued targeted full appinfo request: IDs=[{}] ({} bytes, sequence={}, meta_data_only=false); original {}-app request remains unchanged (meta_data_only={})",
+        LOG_PICS_INFO("Queued targeted full appinfo request: IDs=[{}] ({} bytes, sequence={}, meta_data_only=false); original request remains unchanged (apps={}, packages={}, meta_data_only={})",
                       FormatAppIdList(requestedIds), bodySize,
                       req.has_sequence_number() ? req.sequence_number() : 0,
-                      req.apps_size(), req.has_meta_data_only() ? req.meta_data_only() : false);
+                      req.apps_size(), req.packages_size(),
+                      req.has_meta_data_only() ? req.meta_data_only() : false);
 
         // The extra request needs a fresh jobid_source. Without it the reply is
         // indistinguishable from the batch response Steam already matched, and
@@ -429,6 +430,27 @@ namespace Hooks_NetPacket_AccessToken
                 continue;
             responseAppIds.push_back(app.appid());
             appRecords.insert_or_assign(app.appid(), &app);
+        }
+
+        // Valve sometimes answers an app-info request with package records only.
+        // Log the package side so a silent apps=0 reply can still be explained.
+        size_t packageLogged = 0;
+        for (const auto& pkg : response.packages())
+        {
+            if (packageLogged++ >= 8)
+                break;
+            const std::string* buf = pkg.has_buffer() ? &pkg.buffer() : nullptr;
+            const size_t bufSize = buf ? buf->size() : 0;
+            std::string head;
+            for (size_t i = 0; buf && i < buf->size() && i < 12; ++i)
+                head += std::format("{:02X} ", static_cast<unsigned int>((*buf)[i]));
+            LOG_PICS_INFO("PICS package record {}: packageid={} access_token_present={} missing_token={} unknown_package={} buffer_bytes={} head=[{}]",
+                          packageLogged,
+                          pkg.has_packageid() ? pkg.packageid() : 0,
+                          pkg.has_access_token() && pkg.access_token() != 0,
+                          pkg.has_missing_token() ? pkg.missing_token() : false,
+                          pkg.has_unknown_package() ? pkg.unknown_package() : false,
+                          bufSize, head);
         }
 
         std::vector<AppId_t> unknownAppIds;
