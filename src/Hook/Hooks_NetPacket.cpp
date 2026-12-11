@@ -293,10 +293,6 @@ namespace
 namespace Hooks_NetPacket_AccessToken
 {
 
-    // Distinct high segment so the extra lookups can never collide with the
-    // ownership-ticket fetch (0x7E52...) or with jobids Steam hands out.
-    std::atomic<uint64_t> g_NextPicsJobId{0x7E53'0000'0000'0000ull};
-
     void HandleSend(const uint8 *pBody, uint32 cbBody,
                     const uint8 *pHdr, uint32 cbHdr,
                     std::vector<uint8>& configuredRequestBody,
@@ -377,37 +373,16 @@ namespace Hooks_NetPacket_AccessToken
                       req.apps_size(), req.packages_size(),
                       req.has_meta_data_only() ? req.meta_data_only() : false);
 
-        // The extra request needs a fresh jobid_source. Without it the reply is
-        // indistinguishable from the batch response Steam already matched, and
-        // the client drops it, leaving configured appinfo permanently empty.
-        CMsgProtoBufHeader hdr;
-        if (!pHdr || cbHdr == 0 ||
-            !hdr.ParseFromArray(pHdr, static_cast<int>(cbHdr)))
+        // Keep the original header (and therefore the original jobid_source).
+        // Steam only recognises a PICS reply it can match to an outstanding
+        // request, so a rewritten jobid makes the extra appinfo unreachable.
+        if (!pHdr || cbHdr == 0)
         {
             LOG_PICS_WARN("Targeted PICS request: header unavailable, cannot correlate a reply - skipped");
             return;
         }
-
-        const uint64_t jobId = ++g_NextPicsJobId;
-        hdr.clear_target_job_name();
-        hdr.clear_jobid_target();
-        hdr.set_jobid_source(jobId);
-
-        const size_t hdrSize = hdr.ByteSizeLong();
-        if (hdrSize > kMaxBodySize)
-        {
-            LOG_PICS_WARN("Targeted PICS request: header too large ({} bytes)", hdrSize);
-            return;
-        }
-        configuredHeader.resize(hdrSize);
-        if (!hdr.SerializeToArray(configuredHeader.data(), static_cast<int>(hdrSize)))
-        {
-            configuredHeader.clear();
-            LOG_PICS_WARN("Failed to encode targeted PICS request header");
-            return;
-        }
-        LOG_PICS_INFO("Targeted PICS request header: jobid={} ({} bytes)",
-                      jobId, hdrSize);
+        configuredHeader.assign(pHdr, pHdr + cbHdr);
+        LOG_PICS_INFO("Targeted PICS request reuses the original header ({} bytes)", cbHdr);
     }
 
     void HandleRecv(const uint8 *pBody, uint32 cbBody)
