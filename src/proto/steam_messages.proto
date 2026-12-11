@@ -131,11 +131,11 @@ message CMsgClientPICSProductInfoResponse {
 		optional bytes buffer = 5;
 	}
 
-	// The response follows the request's product ordering: packages are field 1,
-	// apps are field 2. Keeping the response schema aligned with the wire tags is
-	// essential because both nested records have the same wire-level field types.
-	repeated .CMsgClientPICSProductInfoResponse.PackageInfo packages = 1;
-	repeated .CMsgClientPICSProductInfoResponse.AppInfo apps = 2;
+	// Wire tags do NOT mirror the request: SteamKit defines the reply as
+	// apps = 1, packages = 2. Getting this backwards makes every incoming app
+	// record land in the packages list, so appinfo is silently dropped.
+	repeated .CMsgClientPICSProductInfoResponse.AppInfo apps = 1;
+	repeated .CMsgClientPICSProductInfoResponse.PackageInfo packages = 2;
 	optional uint32 response_pending = 3;
 	optional uint32 http_min_interval = 4;
 }
